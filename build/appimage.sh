@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# build/appimage.sh -- pack this repository into one AppImage for Debian-family systems.
+#
+#   ./build/appimage.sh [version]      ->  dist/Mabinogi-Launcher-x86_64.AppImage
+#
+# What goes in: the launcher itself (mabi-launcher.sh, mabi-webview, webview.c, ui/) at the top, core/
+# (the installer and the play command) beside it, then AppRun, the .desktop file, the icon and README.md
+# -- the payload mirrors the repository. What stays out: the wine build (~1.6 GB) and the game itself --
+# the launcher downloads the wine build into ~/Games/runners on first use, and the ~16 GB client comes
+# from Nexon's own launcher. The prefix lives in ~/Games/mabinogi, so replacing the AppImage never
+# touches an installed game.
+#
+# Needs: curl, and squashfs-tools (mksquashfs). appimagetool is fetched into build/tools/ when the
+# box has none; APPIMAGE_EXTRACT_AND_RUN means no FUSE/kernel module is required.
+set -uo pipefail
+# appimagetool refuses (and in future versions will refuse harder) to pack an AppDir whose files are not
+# world-readable, and a staging tree inherits whatever umask the calling shell happens to have - a umask 077
+# in the session that runs this script produces a 0600 README.md and a 0700 AppRun. Pin it instead of trusting it.
+umask 022
+
+HERE=$(cd -- "$(dirname -- "$(readlink -f -- "$0")")" && pwd)
+ROOT=$(cd "$HERE/.." && pwd)
+APP=mabinogi
+# Target architecture follows the build host unless MABI_ARCH overrides it; cross-building an aarch64
+# AppImage on an x86_64 box is supported (aarch64 gcc for mabi-webview, arm64 busybox, aarch64 runtime).
+ARCH=x86_64
+case $(uname -m) in aarch64|arm64) ARCH=aarch64 ;; esac
+ARCH=${MABI_ARCH:-$ARCH}
+HOST_ARCH=$(uname -m); [ "$HOST_ARCH" = arm64 ] && HOST_ARCH=aarch64
+TOOL_ARCH=$HOST_ARCH
+# The version has to be given, not defaulted. It is written to $APPDIR/version (line 76), which mabi-launcher.sh
+# reads into MABI_VERSION (line 47) and the launcher UI prints in its header and probe output. With a date
+# default, a build someone forgot to label shipped an About line saying 20261209 next to a release tagged v1.0.8.
+VERSION=${1:?usage: build/appimage.sh v1.0.9}
+APPDIR=$HERE/AppDir
+DIST=$ROOT/dist
+TOOL=$HERE/tools/appimagetool-$TOOL_ARCH.AppImage
+
+die() { printf 'appimage.sh: %s\n' "$*" >&2; exit 1; }
+command -v mksquashfs >/dev/null || die "mksquashfs missing: sudo apt-get install -y squashfs-tools"
+command -v curl >/dev/null || die "curl missing"
+[[ -x $ROOT/core/install_mabi_debian.sh && -x $ROOT/mabi-launcher.sh && -d $ROOT/ui/cgi-bin ]] ||
+  die "run this from a checkout that has mabi-launcher.sh, core/ and ui/"
+
+if [ ! -x "$TOOL" ]; then
+  mkdir -p "$HERE/tools"
+  printf 'fetching appimagetool (one time, ~11 MB)\n'
+  curl -fsSL --retry 3 -o "$TOOL.part" \
+    "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$TOOL_ARCH.AppImage" &&
+    mv "$TOOL.part" "$TOOL" && chmod +x "$TOOL" ||
+    { rm -f "$TOOL.part"; die "could not fetch appimagetool - install it yourself and re-run"; }
+fi
+
+printf 'staging %s (version %s)\n' "$APPDIR" "$VERSION"
+rm -rf "$APPDIR"
+mkdir -p "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
+
+# The launcher's window host is compiled here, so the AppImage always carries one built for the machine
+# class it is being made for; with no compiler the checked-in binary ships as it stands. Cross-building
+# for aarch64 uses an aarch64 gcc when the host is x86_64 (webview.c only needs glibc headers and -ldl).
+WEBVIEW=$ROOT/mabi-webview
+if [ "$ARCH" = aarch64 ] && [ "$TOOL_ARCH" != aarch64 ]; then CCV=${MABI_CC:-aarch64-linux-gnu-gcc}
+else CCV=${MABI_CC:-gcc}; fi
+if command -v "$CCV" >/dev/null 2>&1; then
+  "$CCV" -O2 -o "$HERE/mabi-webview-$ARCH" "$ROOT/webview.c" -ldl || die "could not compile webview.c for $ARCH"
+  WEBVIEW=$HERE/mabi-webview-$ARCH
+elif [ -x "$HERE/mabi-webview-$ARCH" ]; then
+  WEBVIEW=$HERE/mabi-webview-$ARCH
+  printf 'note: %s not found; using prebuilt %s\n' "$CCV" "${WEBVIEW##*/}"
+elif [ "$ARCH" != "$HOST_ARCH" ]; then
+  die "cross-building $ARCH needs $CCV (install gcc-aarch64-linux-gnu or set MABI_CC)"
+fi
+cp -a "$ROOT/core" "$APPDIR/core"
+# `identity verify` asks a Windows process what GetSystemFirmwareTable really says, so the payload has to carry a
+# probe. Both arches ship prebuilt under core/probe/ (they arrive with the `cp -a core` above and are tracked in
+# git): a fresh box has no mingw, and until now the command could only answer "no smbscan64.exe and no mingw to
+# build it" there, which left the SMBIOS half of the identity story unverifiable on exactly the machines the
+# AppImage is for. The .c goes in as well so a checkout can still rebuild it; build/probe/*.exe stays ignored.
+if ls "$ROOT"/build/probe/*.c >/dev/null 2>&1; then
+  mkdir -p "$APPDIR/build/probe" && cp "$ROOT"/build/probe/*.c "$APPDIR/build/probe/"
+else
+  printf 'note: no build/probe/*.c in this checkout - identity verify will run only the prebuilt core/probe copies\n'
+fi
+if [ ! -x "$APPDIR/core/probe/smbscan64.exe" ]; then
+  printf 'note: core/probe/smbscan64.exe missing - identity verify will have to build its probe on the target box\n'
+fi
+# core/ collects scratch logs while it is being developed; they are not part of the product.
+rm -f "$APPDIR/core/nexon_updater_stdout.log" "$APPDIR/core/nexon_updater_stderr.log"
+cp -a "$ROOT/ui" "$APPDIR/ui"
+cp "$ROOT/mabi-launcher.sh" "$ROOT/webview.c" "$ROOT/README.md" "$APPDIR/"
+cp "$WEBVIEW" "$APPDIR/mabi-webview"
+# The interface's http server is busybox, and a stock Ubuntu 22.04+/Debian desktop does not ship one: an
+# AppImage that answered "sudo apt-get install -y busybox" at the first screen was not usable for new users.
+# Carry our own copy built for the target arch; AppRun puts $APPDIR/usr/bin first on PATH, so it wins
+# wherever the AppImage runs. Cross-building aarch64 on x86_64 extracts Ubuntu's busybox-static:arm64.
+BB=''
+if [ "$ARCH" = "$HOST_ARCH" ] && command -v busybox >/dev/null 2>&1; then
+  BB=$(command -v busybox)
+elif [ -f "$HERE/tools/busybox-$ARCH" ]; then
+  BB=$HERE/tools/busybox-$ARCH
+elif [ "$ARCH" = aarch64 ]; then
+  mkdir -p "$HERE/tools"
+  bbdeb=$HERE/tools/busybox-static_1.36.1-6ubuntu3_arm64.deb
+  if [ ! -s "$bbdeb" ]; then
+    printf 'fetching arm64 static busybox (944 KB)\n'
+    curl -fsSL --retry 3 -o "$bbdeb.part" \
+      "http://ports.ubuntu.com/ubuntu-ports/pool/main/b/busybox/busybox-static_1.36.1-6ubuntu3_arm64.deb" &&
+      mv "$bbdeb.part" "$bbdeb" || rm -f "$bbdeb.part"
+  fi
+  if [ "$(sha256sum "$bbdeb" 2>/dev/null | cut -d' ' -f1)" = "1a8c03948f99dfbb90efd93d9214418b416ac0737ed4c90938ebbcd645f10682" ]; then
+    bbtmp=$(mktemp -d "$HERE/tools/bb.XXXXXX")
+    if dpkg-deb -x "$bbdeb" "$bbtmp" 2>/dev/null; then
+      bbin=''
+      for c in "$bbtmp/usr/bin/busybox" "$bbtmp/bin/busybox"; do [ -x "$c" ] && bbin=$c && break; done
+      [ -n "$bbin" ] && cp "$bbin" "$HERE/tools/busybox-$ARCH" && BB=$HERE/tools/busybox-$ARCH
+    fi
+    rm -rf "$bbtmp"
+  else
+    printf 'note: arm64 busybox deb missing or checksum mismatch; AppImage will fall back to the system busybox\n'
+  fi
+fi
+if [ -n "$BB" ]; then
+  mkdir -p "$APPDIR/usr/bin" && cp -L "$BB" "$APPDIR/usr/bin/busybox"
+else
+  printf 'note: no busybox for %s on this build box - the AppImage will fall back to the system one\n' "$ARCH"
+fi
+cp "$HERE/AppRun" "$APPDIR/AppRun"
+chmod +x "$APPDIR/AppRun" "$APPDIR/mabi-launcher.sh" "$APPDIR/mabi-webview" \
+         "$APPDIR/core/"*.sh "$APPDIR/ui/cgi-bin/"*.sh
+cp "$HERE/$APP.desktop" "$APPDIR/$APP.desktop"
+cp "$HERE/$APP.desktop" "$APPDIR/usr/share/applications/$APP.desktop"
+cp "$HERE/$APP.svg" "$APPDIR/$APP.svg"
+cp "$HERE/$APP.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/$APP.svg"
+# .DirIcon is what a file manager shows for the AppImage itself; appimagetool errors without it.
+cp "$HERE/$APP.svg" "$APPDIR/.DirIcon"
+printf '%s\n' "$VERSION" > "$APPDIR/version"
+
+# appimagetool insists the desktop file's Exec matches the AppImage basename.
+command -v desktop-file-validate >/dev/null && desktop-file-validate "$APPDIR/$APP.desktop"
+
+mkdir -p "$DIST"
+extra=()
+if [ "$ARCH" != "$TOOL_ARCH" ]; then
+  # appimagetool embeds the target runtime; fetch the aarch64 runtime and pass it explicitly so
+  # cross-building does not depend on appimagetool's own runtime download.
+  RUNTIME=$HERE/tools/runtime-$ARCH
+  if [ ! -s "$RUNTIME" ]; then
+    curl -fsSL --retry 3 -o "$RUNTIME.part" \
+      "https://github.com/AppImage/AppImageKit/releases/download/continuous/runtime-$ARCH" &&
+      mv "$RUNTIME.part" "$RUNTIME" || rm -f "$RUNTIME.part"
+  fi
+  [ -s "$RUNTIME" ] && extra=(--runtime-file "$RUNTIME")
+fi
+APPIMAGE_EXTRACT_AND_RUN=1 ARCH=$ARCH "$TOOL" "${extra[@]}" "$APPDIR" "$DIST/Mabinogi-Launcher-$ARCH.AppImage" ||
+  die "appimagetool failed"
+out=$DIST/Mabinogi-Launcher-$ARCH.AppImage
+chmod +x "$out"
+# sha512 for the AppImage as well as the tarball: the release page lists both assets, and only one of them had a
+# checksum file, so `gh release upload` shipped an unchecksummed binary (measured 2026-12-10,
+# notes/HANDOFF-v1.0.11.md defect 4).
+( cd "$DIST" && sha512sum "$(basename "$out")" > "$(basename "$out").sha512sum" )
+# A second asset for the same payload: the AppImage runtime needs FUSE to mount, and Ubuntu 22.04+ ships
+# fuse3 while this runtime mounts through fuse2 (measured on Pop!_OS 24.04: /usr/bin/fusermount is a symlink
+# to fusermount3 and the mount fails with "Operation not permitted" even with libfuse2t64 installed). The
+# tarball is the same 484 KB AppDir with no mount, no runtime and no root at all: tar xzf, ./AppRun.
+tarball=$DIST/Mabinogi-Launcher-$ARCH.tar.gz
+rm -f "$tarball" "$tarball.sha512sum"
+( cd "$APPDIR" && tar czf "$tarball" . ) || die "could not write $tarball"
+chmod 0755 "$tarball"
+( cd "$DIST" && sha512sum "$(basename "$tarball")" > "$(basename "$tarball").sha512sum" )
+printf '%s (%s)\n' "$tarball" "$(du -h "$tarball" | cut -f1)"
+printf '\n%s (%s)\n' "$out" "$(du -h "$out" | cut -f1)"
+printf 'no FUSE on the box? APPIMAGE_EXTRACT_AND_RUN=1 "%s" cli deps   (or use the .tar.gz asset)\n' "$out"
