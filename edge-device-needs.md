@@ -10,6 +10,14 @@ scripts in `android/nexon-launcher-patches/`, and the findings in `notes/android
 repository alone will not reproduce the working Edge session without these steps or copies of these
 assets.
 
+> **Update 2026-12-25 — verified working combo:** the recipe that reached in-game on this device
+> (stock FEX, no `NGService.exe`) is written down in
+> [`docs/razer-edge-working-combo.md`](docs/razer-edge-working-combo.md), with a read-only checker
+> `tools/verify_edge_combo.sh`. Where the 2026-12-22 notes below disagree with it, the working-combo
+> doc is the measured result — in particular §4 (DroidDeck FEX) and §3 (`NGService.exe`) turned out
+> not to be required once the registry environment carried `FEX_SMCCHECKS=none` and
+> `HODLL=libwow64fex.dll`.
+
 ## 1. Nexon launcher `app.asar` patch (on-device)
 
 The launcher runtime under
@@ -64,6 +72,10 @@ Required in the Wine prefix:
   the service registration while `NGService.exe` remained on disk and `BlackCipher64.aes` still ran.
   Treat the service registration as **unresolved/experimental**, not a required known-good step.
 - Do not bypass or patch anti-cheat binaries; only the prefix files/registration above are documented.
+- **2026-12-25 re-test:** a prefix with no `NGService.exe`, no `ProgramData\Nexon\NGS` and no
+  `Services\NGS` still reached `BlackXchg.aes` → `BlackCipher64.aes` → in-game once the
+  DirectX/VC++ DLL pins and the registry environment (see §7 / working-combo doc §2.5) were in
+  place. The broker was not required on this path.
 
 ## 4. DroidDeck-patched FEX (rootfs)
 
@@ -75,6 +87,10 @@ exit. The Edge working rootfs has the DroidDeck-patched FEX:
 
 Built from `src/fex-droid`; stock backups were under `/tmp/fex_backup` on the host. These binaries are
 not in the repository or the committed overlay.
+
+**2026-12-25:** stock `libarm64ecfex.dll` / `libarm64ecfex.so` from Hangover 12.0-rc3 also reached
+in-game once the registry environment carried `FEX_SMCCHECKS=none` and `HODLL=libwow64fex.dll`. The
+immediate stack-overflow was not reproduced on that run.
 
 ## 5. DXVK 1.10.3 x32 fallback (rootfs/prefix)
 
@@ -103,7 +119,13 @@ DXVK 3.2.1 fails on this Adreno 660/Turnip stack because `storageBuffer8BitAcces
 - `graphicsDriver="turnip,zink"` (source default now also returns `turnip,zink`; an existing container
   may still need the setting changed from `turnip,gladio`).
 - Preference `current_graphics_driver=turnip-26.2.0-zink-22.2.5`.
-- Container env includes `FEX_SMCCHECKS=none` (required to avoid the FEX SMC spin).
+- Container env includes `FEX_SMCCHECKS=none` (required to avoid the FEX SMC spin), **and** the
+  working 2026-12-25 combo adds `"FEX_SMCCHECKS"="none"` + `"HODLL"="libwow64fex.dll"` to
+  `HKLM\System\ControlSet001\Control\Session Manager\Environment` in `system.reg`: the h5 env patch
+  hides the Unix environment from the Windows env block, so container `envVars` never reach
+  FEX/Hangover, while `add_registry_environment()` still seeds the block from the registry. `HODLL`
+  moves 32-bit processes (`BlackXchg.aes`, PE32) from Box64 (`wowbox64.dll`, which spun at 200% CPU)
+  to FEX (`libwow64fex.dll`). See `docs/razer-edge-working-combo.md` §2.5.
 - Installed game client (~16 GB) under `C:\Nexon\Library\mabinogi`, logged-in launcher/account state,
   and the patched prefix artifacts above. None of this user/client data is redistributable in git.
 

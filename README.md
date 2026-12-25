@@ -127,6 +127,20 @@ On a Razer Edge 5G (Snapdragon G3x Gen 1, Adreno 660, 8 GB RAM), after the on-de
 - **Do not auto-kill the launcher before NGS/client initialization finishes.** Killing `nexon_client.exe` as soon as `client.exe` exists makes the game show `Failed to Init NXALauncher`; `BlackCipher64.aes` also stays resident during play, so waiting for that process to exit is wrong. The current source has **no** automatic launcher killer; leave the launcher alive and use a 10–12 GB device (or wait for a later memory-safe cleanup design).
 - **8 GB is the practical blocker, not the GPU path.** Next target: 10–12 GB RAM Android phone.
 
+### Razer Edge 5G working combo (verified in-game, 2026-12-25)
+
+Re-verified end-to-end over `adb` + CDP, with no manual UI on the launcher page: Prepare → Run Game →
+CDP click on Play → `client.exe` → `BlackCipher64.aes` (+30 s) → pointer move/click on **Start
+Mabinogi** → Logging in → in-game. The exact six-piece recipe (Microsoft DirectX Jun 2010 18 DLLs
+and VC++ 2010 x64/x86, `DllOverrides` for every redistributable **and** the app-local VC++ 80/90/100/140
+runtimes, DXVK 1.10.3 x32+x64 for Turnip, registry environment `FEX_SMCCHECKS=none` +
+`HODLL=libwow64fex.dll`) and the failure each piece fixes are in
+[`docs/razer-edge-working-combo.md`](docs/razer-edge-working-combo.md).
+
+That run used the stock Hangover 12.0-rc3 FEX and a prefix **without** `NGService.exe` /
+`Services\NGS`, so those earlier prerequisites are not required for this path. Check a device with
+`tools/verify_edge_combo.sh` (read-only).
+
 ## Build from source
 
 ### ARM64 runner (cross-build on x86_64 with Docker)
@@ -172,7 +186,8 @@ android/winlator-app-overlay/  Android fork sources (MabinogiActivity, DXVK/Wine
 android/nexon-launcher-patches/  On-device Nexon launcher FFI shim, tooltip-hide patch, font-registry cleanup
 notes/arm64-support.md         research, verified facts, risks
 notes/android-apk-plan.md      Android analysis, implementation status, validation steps
-docs/, NON_DEBIAN.md           player guide and non-Debian notes (Linux side)
+docs/, NON_DEBIAN.md           player guide, non-Debian notes (Linux side), docs/razer-edge-working-combo.md (verified Android recipe)
+tools/verify_edge_combo.sh     read-only ADB checker for the Edge working combo
 ```
 
 ## Validation status
@@ -182,6 +197,7 @@ Verified on x86_64 host under `qemu-aarch64` + rootfs:
 - APK builds; manifest launcher is `com.winlator.MabinogiActivity`; label "Mabinogi ARM64"; rootfs asset hash matches; no Nexon executables in rootfs/container assets.
 - First Pixel 6 run confirmed runtime extraction, container creation and `NexonLauncherSetup.exe` download; the `wineserver: mkdir /tmp/.wine-10327: Permission denied` blocker is fixed by `wine-12.0rc3-android-tmp.patch` (prefix-local `.wineserver`) and verified under qemu.
 - Pixel 6 on-device (2026-12-22): Nexon launcher runtime downloaded; with the on-device launcher/FFI/tooltip/font-registry patches plus `--disable-gpu --js-flags=--jitless`, the login page renders, login succeeded and the ~16 GB game client download started (~10–24 MB/s observed).
+- Razer Edge 5G (2026-12-25): launcher → PLAY → `client.exe` → `BlackXchg.aes` → `BlackCipher64.aes` → Start Mabinogi → login → in-game, driven over adb + CDP; all pieces from `docs/razer-edge-working-combo.md` verified by `tools/verify_edge_combo.sh`.
 
 Not yet verified:
 - On-device Android `client.exe` launch and in-game DXVK/D3D9 rendering on Mali-G78 (the Razer Edge/Adreno 660 path is verified in-game; Pixel 6/Mali remains launcher-only).
@@ -204,4 +220,5 @@ Not yet verified:
 - `notes/arm64-support.md` — ARM64 research and design rationale.
 - `notes/android-apk-plan.md` — Android stack analysis and implementation notes.
 - `edge-device-needs.md` — manual/binary/prefix prerequisites that were required on the Razer Edge and are not committed (app.asar, DirectX/VC++, NGS, FEX/DXVK, rootfs/APK assets).
+- [`docs/razer-edge-working-combo.md`](docs/razer-edge-working-combo.md) — **verified working combo** (in-game on Razer Edge, 2026-12-25): exact DLLs, `DllOverrides`, DXVK 1.10.3 x32+x64, registry environment, automation, and the failure each piece fixes.
 - `core/README.md` — installer/play reference (adapted for aarch64).
