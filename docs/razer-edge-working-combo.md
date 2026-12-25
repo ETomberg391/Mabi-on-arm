@@ -206,14 +206,94 @@ Run `tools/verify_edge_combo.sh` (read-only, over adb) on a connected device; it
 hashes/sizes, the `DllOverrides` pins, the registry env values, the DXVK dirs and the container
 prefs, and prints PASS/FAIL per item.
 
-In-play baseline observed on the Edge (client 2.6 GB, BlackCipher64 0.32–0.47 GB): MemAvailable
-~534 MB; SwapTotal 17 825 780 kB with SwapFree 16 064 204 kB (~1.7 GiB used); zram0 orig 1.80 GB,
-compr 628 MB, mem_used 667 MB; PSI memory some avg10 0.02, avg60 0.78; no lowmemorykiller kills in
-the sampled window.
+In-play memory is measured and analysed in §6 (10-minute run: session PSS 3.8 GB + 2.0 GB swapped,
+peak used 6.9 GB of 7.06 GiB, zero LMK kills).
 
 ---
 
-## 6. Failure → fix quick table
+## 6. Memory footprint, swap tiers and RAM guidance
+
+Measured on the Edge (7.06 GiB RAM, three-tier 17.0 GiB swap) during a 10-minute in-play run
+(05:50–06:00 device clock; `client.exe` + `BlackCipher64.aes` + launcher + character loaded), one
+10 s sample per row via `tools/mem_monitor.sh` (host loop) and `tools/memrow.sh` (on device, 75 TSV
+columns: `meminfo`, per-swap-device used, `zram0`/`zram1` `mm_stat`, PSI some/full × avg10/60/300,
+`vmstat` pswpin/pswpout/pgscan_kswapd/pgsteal_kswapd/pgmajfault, `am_kill` count, and per-class
+Rss/Pss/Swap/Anonymous/Private_Dirty/Shared_* for `client.exe`, `*.aes`, `nexon_client.exe`,
+`com.winlator`, wineserver/winedevice/explorer).
+
+Needs root adbd (`adb root`) — after a reboot `adb` comes back as uid 2000 and `/proc/swaps`,
+`/proc/pressure/memory`, `/sys/block/zram*/mm_stat` return `Permission denied`.
+
+### Swap tiers (17.0 GiB total, 3 tiers)
+
+| device | size | algo | prio | role |
+|---|---|---|---|---|
+| `zram0` | 4.0 GiB (4,194,300 kB) | lzo-rle | 32758 | first (fast) |
+| `zram1` | 3.0 GiB (3,145,724 kB) | zstd | 32757 | second |
+| `/data/vendor/swap/swapfile` | 10.0 GiB | file | 100 | last (UFS; untouched in this run) |
+
+Priority order is zram0 → zram1 → swapfile: the UFS file only starts filling once both zram tiers
+are full.
+
+### What the workload uses (7.06 GiB device)
+
+| | idle 05:46:58 | peak 05:53:55 (login) | steady 06:00:53 |
+|---|---|---|---|
+| MemAvailable | 5,335 MB | **144 MB** | 342 MB |
+| used = total − avail | 1,898 MB | **7,089 MB** | 6,891 MB |
+| swap used | 335 MB | 991 MB | **2,444 MB** |
+| zram0 physical (`mem_used`) | 99 MB | 378 MB | 839 MB |
+
+Per-process at 06:00:53 (last full row before the session was stopped):
+
+| process | n | Rss MB | Pss MB | Swap MB | Anon MB | PrivDirty MB |
+|---|---|---|---|---|---|---|
+| `client.exe` | 1 | 2,175 | **2,169** | **1,274** | 1,818 | 1,945 |
+| `nexon_client.exe` (launcher) | 6 | 1,126 | 1,103 | 667 | 1,081 | 122 |
+| `BlackCipher64.aes` | 1 | 536 | 529 | 13 | 481 | 477 |
+| `com.winlator` (Android app) | 1 | 135 | 59 | 66 | 35 | 38 |
+| wineserver/winedevice/explorer | 3 | 45 | 40 | 16 | 38 | 38 |
+
+- Session PSS sum **3,808 MB** + session swap **1,989 MB** = **5,797 MB** footprint.
+- zram0 compressed 2,443 MB orig → 799 MB compr ≈ **3.0×** (idle ratio 4.05×) into 839 MB of RAM;
+  zram1 (3 GiB zstd) and the 10 GiB swapfile stayed at **0 bytes used**, zram0 ended ~60 % full
+  (1.7 GiB headroom).
+- Peak PSI some 8.29 / 2.58 / 0.77 and full 4.06 / 1.29 / 0.40 (avg10/60/300); steady some avg60
+  0.3–1.0, full avg60 0.2–0.6.
+- vmstat over the window: pswpout +990 MB, pswpin +440 MB, pgmajfault +455k, pgscan_kswapd +3.3M
+  pages, pgsteal_kswapd +2.7M pages.
+- **0 LMK kills, 0 crashes** in the 10-minute window (`am_kill` only our own stop).
+
+### Where the 6.9 GB went
+
+- session resident PSS 3.8 GB (client 2.17, launcher 1.10, anti-cheat 0.53, app+wine 0.10)
+- compressed swap in zram0: 0.84 GB physical, holding 2.0 GB of the session's pages (2.44 GB swap
+  total incl. other processes)
+- Android system + other apps: ~1.9 GB (idle baseline: 7,233 − 5,335 = 1,898 MB)
+
+### RAM guidance
+
+| phone RAM | spare at the 7.09 GB peak | verdict |
+|---|---|---|
+| 12 GB (12,288 MB) | ~5.2 GB MemAvailable | **golden** — the 2 GB that went to swap stays in RAM, PSI ~0, swap not needed |
+| 8 GB | ~0.9 GB | workable, tight |
+| 7–8 GB (this Edge) | relies on the 17 GiB swap tiers | verified: 0 LMK kills for 10 min; the login PSI spike (8.3) is absorbed by zram0 |
+
+More RAM removes the swap/LMK/stall risk only; game speed is still FEX emulation (CPU), not RAM.
+
+### Monitor pitfalls (for reuse)
+
+- After a reboot, `adb root` again before sampling (see above).
+- Parse `ps -A -o PID,ARGS` with `printf '%s\n'`, **not** `echo`: toybox/ash `echo` interprets
+  `\b`/`\f`/`\n` inside Wine paths (`…\bin\…`, `…\Nexon…`) and corrupts the command lines, so
+  `client.exe` / `nexon_client.exe` silently stop matching.
+- `/proc/<pid>/smaps_rollup` is readable for the Wine processes — that is where the per-class
+  Pss/Swap columns come from. `ps -A -o PID,ARGS` (one call) is ~0.1 s; a per-pid `/proc` loop
+  with `tr` takes ~14 s on this device — do not do that.
+
+---
+
+## 7. Failure → fix quick table
 
 | symptom | cause | fix |
 |---|---|---|

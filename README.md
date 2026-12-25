@@ -126,6 +126,8 @@ On a Razer Edge 5G (Snapdragon G3x Gen 1, Adreno 660, 8 GB RAM), after the on-de
 - **Launcher memory:** the Nexon launcher is ~2.2 GB across `nexon_client.exe` processes; `client.exe` + `BlackCipher64.aes` add another ~2.5–3 GB. On an 8 GB phone Android's lowmemorykiller still killed `com.winlator` (`reason: device is not responding`) after the game was already running, even with Google background apps disabled/force-stopped.
 - **Do not auto-kill the launcher before NGS/client initialization finishes.** Killing `nexon_client.exe` as soon as `client.exe` exists makes the game show `Failed to Init NXALauncher`; `BlackCipher64.aes` also stays resident during play, so waiting for that process to exit is wrong. The current source has **no** automatic launcher killer; leave the launcher alive and use a 10–12 GB device (or wait for a later memory-safe cleanup design).
 - **8 GB is the practical blocker, not the GPU path.** Next target: 10–12 GB RAM Android phone.
+  (Quantified 2026-12-25 with the three-tier swap: 7.09 GB peak used on 7.06 GiB, zero LMK kills in
+  10 min; a 12 GB phone leaves ~5 GB free — see working-combo doc §6.)
 
 ### Razer Edge 5G working combo (verified in-game, 2026-12-25)
 
@@ -140,6 +142,13 @@ runtimes, DXVK 1.10.3 x32+x64 for Turnip, registry environment `FEX_SMCCHECKS=no
 That run used the stock Hangover 12.0-rc3 FEX and a prefix **without** `NGService.exe` /
 `Services\NGS`, so those earlier prerequisites are not required for this path. Check a device with
 `tools/verify_edge_combo.sh` (read-only).
+
+**Memory (10 min in-play, 7.06 GiB Edge, 17 GiB three-tier swap):** peak used 7.09 GB, MemAvailable
+144 MB at login, swap 2.44 GiB all in zram0 (~3× compression; zram1 and the 10 GiB swapfile unused),
+session PSS 3.8 GB + 2.0 GB swapped, **zero LMK kills**. On a 12 GB phone the same workload leaves
+~5 GB free (golden); 8 GB is tight but workable. Full numbers, swap tiers and the monitor tools
+(`tools/mem_monitor.sh`, `tools/memrow.sh`) are in
+[`docs/razer-edge-working-combo.md`](docs/razer-edge-working-combo.md) §6.
 
 ## Build from source
 
@@ -188,6 +197,8 @@ notes/arm64-support.md         research, verified facts, risks
 notes/android-apk-plan.md      Android analysis, implementation status, validation steps
 docs/, NON_DEBIAN.md           player guide, non-Debian notes (Linux side), docs/razer-edge-working-combo.md (verified Android recipe)
 tools/verify_edge_combo.sh     read-only ADB checker for the Edge working combo
+tools/mem_monitor.sh           host-side 10 s memory monitor for the Winlator/Mabinogi session (TSV log)
+tools/memrow.sh                device-side 75-column memory row script used by mem_monitor.sh
 ```
 
 ## Validation status
