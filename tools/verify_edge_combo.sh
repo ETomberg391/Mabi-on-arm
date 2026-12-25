@@ -87,13 +87,17 @@ fi
 
 echo "== 4. DXVK 1.10.3 (both bitnesses) =="
 x64_expected=cc03e1eae8c56c014215d41a830eb1d3   # DXVK 1.10.3 x64 d3d9.dll
+x32_expected=d1b890a158aae2c0f68f347a063b9917   # DXVK 1.10.3 x32 d3d9.dll
 m_sys32="$(sh "md5sum '$W/system32/d3d9.dll' 2>/dev/null | cut -d' ' -f1")"
 m_a64="$(sh "md5sum '$DX/aarch64-windows/d3d9.dll' 2>/dev/null | cut -d' ' -f1")"
 m_wow="$(sh "md5sum '$W/syswow64/d3d9.dll' 2>/dev/null | cut -d' ' -f1")"
 m_x32="$(sh "md5sum '$DX/i386-windows-1.10.3/d3d9.dll' 2>/dev/null | cut -d' ' -f1")"
 [ "$m_sys32" = "$x64_expected" ] && pass "system32/d3d9.dll is DXVK 1.10.3 x64" || fail "system32/d3d9.dll md5=$m_sys32 (want $x64_expected)"
-[ "$m_a64" = "$x64_expected" ] && pass "dxvk/aarch64-windows/d3d9.dll is DXVK 1.10.3 x64" || fail "dxvk/aarch64-windows/d3d9.dll md5=$m_a64 (want $x64_expected)"
-[ -n "$m_x32" ] && [ "$m_wow" = "$m_x32" ] && pass "syswow64/d3d9.dll matches i386-windows-1.10.3" || fail "syswow64/d3d9.dll ($m_wow) != dxvk/i386-windows-1.10.3/d3d9.dll ($m_x32)"
+if [ "$m_a64" = "$x64_expected" ]; then pass "dxvk/aarch64-windows/d3d9.dll is DXVK 1.10.3 x64"
+elif [ -n "$m_a64" ]; then note "dxvk/aarch64-windows/d3d9.dll md5=$m_a64 (arm64-v2 uses bundled assets and leaves the rootfs DXVK 3.2.1 dir alone)"
+fi
+if [ "$m_wow" = "$x32_expected" ] || { [ -n "$m_x32" ] && [ "$m_wow" = "$m_x32" ]; }; then pass "syswow64/d3d9.dll is DXVK 1.10.3 x32"
+else fail "syswow64/d3d9.dll ($m_wow) is not DXVK 1.10.3 x32 (want $x32_expected)"; fi
 
 echo "== 5. registry environment + prereq keys =="
 $ADB pull "$PFX/system.reg" "$TMP/system.reg" >/dev/null 2>&1

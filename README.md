@@ -91,14 +91,15 @@ Requirements: Android 8.0+ (API 26, `arm64-v8a`), a Vulkan-capable GPU, internet
 
 - The rootfs asset is Winlator's glibc-2.39 AArch64 rootfs with `/opt/wine` replaced by the patched ARM64 runner above (`build/wine12-arm64.sh` output). ELF interpreters are patched to the rootfs glibc loader (`/data/data/com.winlator/files/rootfs/lib/ld-linux-aarch64.so.1`) and missing runtime libraries (libpcap/sane/udev/usb/wayland/xkbcommon/xkbregistry + dbus/xml2/cap/ffi/ibverbs) are added to `rootfs/usr/lib`.
 - `GuestProgramLauncherComponent` starts `/opt/wine/bin/wine` directly (no Box64) for `wine …` guest commands and sets DXVK native DLL overrides.
-- `XServerDisplayActivity` supports `mabi_cmd` launch commands and copies our DXVK 3.2.1 x32/arm64x DLLs into the container (or the bundled DXVK 1.10.3 x32 fallback when enabled in Settings); Winlator's x86 DXVK/VKD3D extraction is skipped.
+- `XServerDisplayActivity` supports `mabi_cmd` launch commands and installs DXVK via `MabinogiProvision.installDxvk`: DXVK 1.10.3 x64+x32 from the bundled assets by default (`mabi_dxvk_old=true`), or the rootfs DXVK 3.2.1 arm64x/x32 set when the Settings toggle is off; Winlator's x86 DXVK/VKD3D extraction is skipped. After first-launch `extractWinComponentFiles()` (which restores Wine builtins and strips their `DllOverrides` pins) it re-runs `MabinogiProvision.provision()` so the Microsoft DLLs and pins stay in place.
 - `MabinogiActivity` is a WebView frontend modeled on the Linux launcher: **Prepare / Install**, **Install Nexon Launcher**, **Run Game**, **Stop**, resolution, DXVK 1.10.3 toggle, session log, and **Advanced** (stock Winlator UI).
+- **arm64-v2 automation (2026-12-25):** `MabinogiProvision` applies the verified working combo to the container prefix automatically on Prepare / Install / Run Game: Microsoft DirectX June 2010 (18 DLLs) + VC++ 2010 SP1 (both bitnesses incl. MFC/ATL/VCOMP) from `assets/mabi/redist/`, the `DllOverrides` `native,builtin` pins, the Nexon prerequisite keys and VC++ 2010 MSI product keys in both registry views, the registry environment `FEX_SMCCHECKS=none` + `HODLL=libwow64fex.dll`, DXVK 1.10.3 x64+x32 (default; Turnip/Adreno has no `storageBuffer8BitAccess`), core fonts (Wine faces from the rootfs + Microsoft corefonts downloaded from Microsoft's own packages and unpacked with the bundled aarch64 `cabextract` — no Microsoft font is bundled; EULA applies as with winetricks) with the font-registry cleanup/merge, and a byte-exact repack of the Nexon launcher's `resources/app.asar` (`windows-api.js` shim + hidden tooltip window; the launcher loads app.asar, not an unpacked directory). Registry edits are pure-Java text edits on `user.reg`/`system.reg` with wineserver stopped (`MabinogiReg`); the asar patcher is `MabinogiAsar` (keeps `app.asar.mabi-orig` once). The arm64-v1 launcher cleanup watchdog is kept: it kills the Nexon launcher helpers only when a rendered client window exists **and** `BlackCipher64.aes` is not running for 5 s, so it stays idle in the working combo where BlackCipher64 is resident.
 
 ### Android setup flow
 
 1. Install the APK (debug-signed; enable "install unknown apps"). **Uninstall official Winlator first**: both use package id `com.winlator` because Winlator's rootfs libraries have `/data/data/com.winlator/files/rootfs` compiled in.
 2. Launch **Mabinogi ARM64**. First run extracts the rootfs asset (~1 min). Keep the device online.
-3. **Prepare / Install** — creates a clean `Mabinogi` container, runs `wineboot -u` on the stock container pattern, and downloads `NexonLauncherSetup.exe` from Nexon's CDN into `drive_c/windows/tmp/`. Nothing Nexon-related is in the APK.
+3. **Prepare / Install** — creates a clean `Mabinogi` container, runs `wineboot -u` on the stock container pattern, applies the prefix fixes automatically (DirectX/VC++ DLLs, DllOverrides pins, prerequisite + installer keys, registry environment, DXVK 1.10.3, fonts + font registry; see the automation bullet above), and downloads `NexonLauncherSetup.exe` from Nexon's CDN into `drive_c/windows/tmp/`. Nothing Nexon-related is in the APK. The corefonts download fetches Microsoft's own `*32.exe` packages from the corefonts SourceForge project (the same packages winetricks uses).
 4. **Install Nexon Launcher** — runs `NexonLauncherSetup.exe /S` under Wine; lays down `Program Files (x86)/Nexon/Nexon Launcher/nexon_launcher.exe` (bootstrap only; the runtime downloads on first launch).
 5. **Run Game** — launches `nexon_launcher.exe` with the current ARM64 workarounds (`--disable-gpu --js-flags=--jitless`, plus `--remote-debugging-port=9222` for diagnostics). Log in there, let it download/install the game client, and play. Game window renders through Winlator's X server; Vulkan goes through **Vortek** by default (Android system Vulkan driver) with **Turnip** available for Adreno devices.
 
@@ -112,10 +113,10 @@ On-device status (Pixel 6, 2026-12-22):
   - `--js-flags=--jitless` — without it V8 JIT hangs the renderer under Box64 and `did-finish-load main` never fires; with it load takes ~27–34 s and the UI is sluggish (~0.5 core).
   - `--disable-gpu` — Electron's DXVK GPU path renders a white window on this Hangover/winevulkan build (no `VK_KHR_win32_surface`); software compositing paints the page. This is the opposite of the x86_64 Linux notes.
   - Launcher runtime patches: pure-JS registry shim for `windows-api.js` + `ffi-napi` stub, hide the transparent `tooltip` window (Winlator X server has no XShape/compositing, so it paints black over the login form), and clean invalid host-path font entries from `system.reg`/`user.reg` while keeping real Microsoft core fonts + Wine TTF in `drive_c/windows/Fonts`.
-- These launcher patches, font seeding and registry cleanup are currently manual on-device and **not yet automated into the APK Prepare/Install flow**; the working prefix has them applied by hand. `android/nexon-launcher-patches/` archives the shim/stub/cleanup script and instructions.
+- As of arm64-v2 these launcher patches, font seeding and registry cleanup are automated by the APK on Prepare / Run Game (see the automation bullet above); the arm64-v1 APK required them on-device by hand. `android/nexon-launcher-patches/` still archives the original shim/stub/cleanup script and instructions.
 - Vortek wraps the Android system Vulkan driver. If the driver reports Vulkan < 1.3, DXVK 3.2.1 will fail: turn on **Use DXVK 1.10.3 (Vulkan 1.1 fallback)** and relaunch.
 - If the launcher window is black, white, or the GPU process crashes, capture the Session log (or `adb logcat`) before changing more than one setting.
-- NGS anti-cheat runs inside the Wine prefix; the runner carries the identity/SMBIOS/env/LFH patches, but this APK frontend does not yet apply the Linux project's `identity.env` registry writes, registry fixups or full font links. Expect NGS behavior to be tested/iterated after client launch.
+- NGS anti-cheat runs inside the Wine prefix; the runner carries the identity/SMBIOS/env/LFH patches. The APK now writes the `FEX_SMCCHECKS`/`HODLL` registry environment and the DLL overrides/prerequisite keys that the verified combo needs; the Linux project's `identity.env` writes remain unapplied (not needed for the 2026-12-25 working combo).
 - Package id `com.winlator`; app label **Mabinogi ARM64**; targetSdk 28 (required for exec of Wine from app data, same as Winlator).
 
 ### Razer Edge 5G result (2026-12-22)
@@ -150,6 +151,31 @@ session PSS 3.8 GB + 2.0 GB swapped, **zero LMK kills**. On a 12 GB phone the sa
 (`tools/mem_monitor.sh`, `tools/memrow.sh`) are in
 [`docs/razer-edge-working-combo.md`](docs/razer-edge-working-combo.md) §6.
 
+### arm64-v2 APK (2026-12-25) — automation of the working combo
+
+`Mabinogi-ARM64-debug.apk` built from this tree now automates the whole combo (see the automation
+bullet under *Android APK* above). Bundled under `assets/mabi/`:
+
+| asset dir | contents |
+|---|---|
+| `redist/directx/{x64,x86}` | 9 Microsoft DirectX June 2010 DLLs incl. `xinput1_3` (18 files) |
+| `redist/vc2010/{x64,x86}` | Microsoft VC++ 2010 SP1 `msvcr100`, `msvcp100`, `vcomp100`, `mfc100`, `mfc100u`, `mfcm100`, `mfcm100u`, `atl100` (16 files) |
+| `dxvk/{x64,x86}` | DXVK 1.10.3 DLLs (6 per arch; `d3d9.dll` x64 md5 `cc03e1ea…`, x32 `d1b890a1…`) |
+| `launcher/windows-api.js` | pure-JS Nexon registry shim (replaces `main/modules/__utils/windows-api.js` inside `app.asar`) |
+| `fonts/registry.reg` | 35 font display-name entries for the Wine + corefonts faces (no font files bundled) |
+| `bin/cabextract`, `bin/libmspack.so.0` | Ubuntu 24.04 arm64 `cabextract` 1.11 + `libmspack` (needs the rootfs glibc 2.39; run via `usr/lib/ld-linux-aarch64.so.1`) |
+
+`tools/verify_edge_combo.sh` is still the checker for a device where the combo was applied by
+hand; on a fresh arm64-v2 install the APK log (`files/mabinogi.log` / Session log) prints
+`provision: ...` lines on Prepare/Run Game.
+
+**Validation (host, 2026-12-25):** `MabinogiReg` and `MabinogiAsar` were unit-tested on host against
+the real Edge hives (`user.reg`, `system.reg` pulled from the working prefix) and the original
+`app.asar` (6931 entries): all keys/pins/fonts present, idempotent on a second run; asar repack keeps
+every entry, recomputes SHA-256 integrity for the 3 patched files and is byte-idempotent on a second
+run. The APK builds clean with SDK 35 / NDK 24.0.8215888 / JDK 21 and contains all 50 `mabi/` assets.
+**Not yet run on a device** — the Edge was disconnected when this build was made.
+
 ## Build from source
 
 ### ARM64 runner (cross-build on x86_64 with Docker)
@@ -176,9 +202,9 @@ The runner and AppImage carry their build provenance (`BUILD/`, `RUNNERMETA`, `.
 The fork overlay is in [`android/winlator-app-overlay/`](android/winlator-app-overlay/). Build recipe used:
 
 1. Android SDK 35 + build-tools 35.0.0 + NDK 24.0.8215888 + CMake 3.22.1 + JDK 21.
-2. Clone `https://github.com/brunodev85/winlator-app` (v11.3 / `main`), copy `android/winlator-app-overlay/app/...` over `app/src/main/...`.
-3. Replace `app/src/main/assets/rootfs.tzst` with the rootfs built from Winlator's stock `rootfs.tzst` (glibc 2.39 AArch64) with `/opt/wine` replaced by the extracted runner tarball, ELF interpreters patched to `/data/data/com.winlator/files/rootfs/lib/ld-linux-aarch64.so.1`, and missing libs added (see `notes/android-apk-plan.md`). Add DXVK 1.10.3 x32 under `/opt/wine/lib/wine/dxvk/i386-windows-1.10.3/`.
-4. `ANDROID_HOME=... ./gradlew assembleDebug --no-daemon` → `app/build/outputs/apk/debug/app-debug.apk` (debug-signed, ~278 MB).
+2. Clone `https://github.com/brunodev85/winlator-app` (v11.3 / `main`), copy `android/winlator-app-overlay/app/...` over `app/src/main/...` (the overlay now carries the `assets/mabi/` DLLs/DXVK/shim/cabextract/font-registry tree).
+3. Replace `app/src/main/assets/rootfs.tzst` with the rootfs built from Winlator's stock `rootfs.tzst` (glibc 2.39 AArch64) with `/opt/wine` replaced by the extracted runner tarball, ELF interpreters patched to `/data/data/com.winlator/files/rootfs/lib/ld-linux-aarch64.so.1`, and missing libs added (see `notes/android-apk-plan.md`). The rootfs from the `arm64-v1` release APK (`assets/rootfs.tzst`, 142,734,991 B) is what v2 was built with; the stock v11.3 rootfs is not usable without the runner. The bundled asset tree supplies DXVK 1.10.3 for both bitnesses, so the rootfs does not need `i386-windows-1.10.3/`.
+4. `ANDROID_HOME=... ./gradlew assembleDebug --no-daemon` (needs ~4 GB Gradle heap for the large assets: `org.gradle.jvmargs=-Xmx4g` in `gradle.properties`) → `app/build/outputs/apk/debug/app-debug.apk` (debug-signed, ~264 MB).
 
 ## Repository layout
 
@@ -193,6 +219,8 @@ build/runner-tarball.sh        arch-aware runner packager
 core/, ui/, mabi-launcher.sh   ARM-aware Linux installer/play scripts and WebView UI
 android/winlator-app-overlay/  Android fork sources (MabinogiActivity, DXVK/Wine launch changes, HTML frontend)
 android/nexon-launcher-patches/  On-device Nexon launcher FFI shim, tooltip-hide patch, font-registry cleanup
+android/winlator-app-overlay/app/src/main/assets/mabi/  Bundled DirectX/VC++/DXVK 1.10.3 DLLs, asar shim, font map, arm64 cabextract
+android/winlator-app-overlay/app/src/main/java/com/winlator/Mabinogi{Provision,Reg,Asar}.java  Prefix automation, registry edits, asar patcher
 notes/arm64-support.md         research, verified facts, risks
 notes/android-apk-plan.md      Android analysis, implementation status, validation steps
 docs/, NON_DEBIAN.md           player guide, non-Debian notes (Linux side), docs/razer-edge-working-combo.md (verified Android recipe)
@@ -213,14 +241,14 @@ Verified on x86_64 host under `qemu-aarch64` + rootfs:
 Not yet verified:
 - On-device Android `client.exe` launch and in-game DXVK/D3D9 rendering on Mali-G78 (the Razer Edge/Adreno 660 path is verified in-game; Pixel 6/Mali remains launcher-only).
 - On-device ARM64 Linux (AppImage, prefix creation, DXVK, game).
-- APK automation of the launcher patches, Microsoft core-font seeding and font-registry cleanup (currently applied manually to the device prefix).
-- Identity/registry/font fixups from the Linux scripts are not applied by APK v1; the ARM64 runner carries the compiled patches only.
+- On-device run of the arm64-v2 automation build (the host unit tests for `MabinogiReg`/`MabinogiAsar` and the APK build passed; device was disconnected).
+- Identity fixups from the Linux scripts are not applied by the APK; the ARM64 runner carries the compiled patches only.
 
 ## Known limits
 
 - Anti-cheat (NGS) ends sessions on every Wine build tested in the upstream x86_64 project; the h5 patches make a prefix answer the Windows machine surfaces upstream Wine leaves unimplemented, not guarantee a fix. Expect iteration.
 - The client is 32-bit PE32; only the newer `Client.exe` is PE32+.
-- DXVK 3.2.1 requires Vulkan 1.3; use DXVK 1.10.3 for Vulkan 1.1 on old drivers/SoCs.
+- DXVK 3.2.1 requires Vulkan 1.3 + `storageBuffer8BitAccess` (Turnip/Adreno 660 lacks it); arm64-v2 defaults to the bundled DXVK 1.10.3 x64+x32 and keeps the 3.2.1 rootfs set behind the toggle.
 - Android APK keeps Winlator's `com.winlator` package id (rootfs paths are compiled in); side-by-side install with official Winlator is not supported.
 - No Python at install/play time; bash, `busybox httpd`, HTML/CSS/JS.
 - Not affiliated with Nexon. The launcher and client download from Nexon's own CDN on your machine; NGS runs inside the prefix as on Windows.
@@ -230,6 +258,7 @@ Not yet verified:
 - [Mabi-on-Linux](https://github.com/ETomberg391/Mabi-on-Linux) — x86_64 project and full measurement notes (identity/anti-cheat, DXVK pinning, failure tables).
 - `notes/arm64-support.md` — ARM64 research and design rationale.
 - `notes/android-apk-plan.md` — Android stack analysis and implementation notes.
-- `edge-device-needs.md` — manual/binary/prefix prerequisites that were required on the Razer Edge and are not committed (app.asar, DirectX/VC++, NGS, FEX/DXVK, rootfs/APK assets).
+- `edge-device-needs.md` — manual/binary/prefix prerequisites that were required on the Razer Edge (now automated in arm64-v2; the list remains as the provenance/evidence record).
+- `notes/android-apk-plan.md` §9 — arm64-v2 APK automation design and validation.
 - [`docs/razer-edge-working-combo.md`](docs/razer-edge-working-combo.md) — **verified working combo** (in-game on Razer Edge, 2026-12-25): exact DLLs, `DllOverrides`, DXVK 1.10.3 x32+x64, registry environment, automation, and the failure each piece fixes.
 - `core/README.md` — installer/play reference (adapted for aarch64).

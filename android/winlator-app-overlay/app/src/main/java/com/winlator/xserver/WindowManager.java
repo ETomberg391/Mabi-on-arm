@@ -59,6 +59,12 @@ public class WindowManager extends XResourceManager {
         return windows.get(id);
     }
 
+    public ArrayList<Window> getWindows() {
+        ArrayList<Window> result = new ArrayList<>();
+        for (int i = 0; i < windows.size(); i++) result.add(windows.valueAt(i));
+        return result;
+    }
+
     public ArrayList<Window> findDialogWindows(int id) {
         ArrayList<Window> result = new ArrayList<>();
         for (int i = 0; i < windows.size(); i++) {

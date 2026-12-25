@@ -479,6 +479,10 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             containerDataChanged = true;
         }
 
+        // Re-assert the Mabinogi prefix fixes after wincomponents handling (first launch restores
+        // Wine builtins for direct3d/vcrun2010 and strips their DllOverrides pins).
+        MabinogiProvision.provision(this, rootFS, container);
+
         String desktopTheme = container.getDesktopTheme();
         if (!(desktopTheme+","+xServer.screenInfo).equals(container.getExtra("desktopTheme"))) {
             WineThemeManager.apply(this, new WineThemeManager.ThemeInfo(desktopTheme), xServer.screenInfo);
@@ -837,7 +841,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
             DXVKConfigDialog.setEnvVars(this, dxwrapperConfig[0], envVars);
             WineD3DConfigDialog.setEnvVars(new KeyValueSet(), envVars);
             cacheId += dxwrapper+"-"+dxwrapperConfig[0].get("version", DefaultVersion.DXVK(graphicsDriver[0]));
-            cacheId += "-mabi-old="+PreferenceManager.getDefaultSharedPreferences(this).getBoolean("mabi_dxvk_old", false);
+            cacheId += "-mabi-old="+PreferenceManager.getDefaultSharedPreferences(this).getBoolean("mabi_dxvk_old", true);
+            cacheId += "-mabi-assets="+MabinogiProvision.ASSET_VERSION;
         }
         else if (dxwrapper.equals(DXWrappers.WINED3D)) {
             WineD3DConfigDialog.setEnvVars(dxwrapperConfig[0], envVars);
@@ -901,24 +906,11 @@ public class XServerDisplayActivity extends AppCompatActivity implements Navigat
     }
 
     private void copyMabinogiDxvk() {
-        File rootDir = rootFS.getRootDir();
-        File windowsDir = new File(rootDir, RootFS.WINEPREFIX+"/drive_c/windows");
-        File system32Dir = new File(windowsDir, "system32");
-        File syswow64Dir = new File(windowsDir, "syswow64");
-        File src64 = new File(rootDir, "/opt/wine/lib/wine/dxvk/aarch64-windows");
-        File src32 = new File(rootDir, "/opt/wine/lib/wine/dxvk/i386-windows");
-        File src32Old = new File(rootDir, "/opt/wine/lib/wine/dxvk/i386-windows-1.10.3");
-        boolean useOld = PreferenceManager.getDefaultSharedPreferences(this).getBoolean("mabi_dxvk_old", false);
-        if (useOld && src32Old.isDirectory()) src32 = src32Old;
-        system32Dir.mkdirs();
-        syswow64Dir.mkdirs();
-        String[] dlls = {"d3d8.dll", "d3d9.dll", "d3d10core.dll", "d3d11.dll", "dxgi.dll"};
-        for (String dll : dlls) {
-            File f64 = new File(src64, dll);
-            if (f64.isFile()) FileUtils.copy(f64, new File(system32Dir, dll));
-            File f32 = new File(src32, dll);
-            if (f32.isFile()) FileUtils.copy(f32, new File(syswow64Dir, dll));
-        }
+        // Mabinogi ARM64 fork: DXVK 1.10.3 for both bitnesses comes from the APK assets
+        // (assets/mabi/dxvk/{x64,x86}); the 3.2.1 fallback still comes from the rootfs.
+        boolean useOld = PreferenceManager.getDefaultSharedPreferences(this).getBoolean("mabi_dxvk_old", true);
+        int n = MabinogiProvision.installDxvk(this, rootFS, container, useOld);
+        MabinogiLog.append(this, "dxwrapper: copied DXVK " + (useOld ? "1.10.3" : "3.2.1") + " files updated=" + n);
     }
 
     private void extractWinComponentFiles() {

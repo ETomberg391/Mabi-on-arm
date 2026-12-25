@@ -18,9 +18,12 @@ import com.winlator.container.ContainerManager;
 import com.winlator.container.DXWrappers;
 import com.winlator.container.GraphicsDrivers;
 import com.winlator.core.AppUtils;
+import com.winlator.core.ProcessHelper;
 import com.winlator.core.WineThemeManager;
 import com.winlator.xenvironment.RootFS;
 import com.winlator.xenvironment.RootFSInstaller;
+import com.winlator.xserver.Window;
+import com.winlator.xserver.XServer;
 
 import org.json.JSONObject;
 
@@ -29,6 +32,8 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -54,6 +59,7 @@ public class MabinogiActivity extends AppCompatActivity {
     private SharedPreferences prefs;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private volatile String lastMessage = "";
+    private Thread launcherCleanupThread;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -62,6 +68,8 @@ public class MabinogiActivity extends AppCompatActivity {
         AppUtils.setActivityTheme(this);
         prefs = PreferenceManager.getDefaultSharedPreferences(this);
         if (!prefs.contains(PREF_RESOLUTION)) prefs.edit().putString(PREF_RESOLUTION, "1280x720").apply();
+        // Turnip/Adreno lacks storageBuffer8BitAccess: DXVK 3.2.1 finds no adapter, 1.10.3 works (Edge verified).
+        if (!prefs.contains(PREF_DXVK_OLD)) prefs.edit().putBoolean(PREF_DXVK_OLD, true).apply();
 
         webView = new WebView(this);
         WebView.setWebContentsDebuggingEnabled(true);
@@ -155,6 +163,104 @@ public class MabinogiActivity extends AppCompatActivity {
         startActivity(intent);
     }
 
+    /** Apply the verified prefix fixes on the worker thread, then launch the session on the UI thread. */
+    private void provisionThenStart(Container c, String command, boolean watchdog) {
+        lastMessage = "Preparing prefix...";
+        executor.execute(() -> {
+            try {
+                MabinogiProvision.provision(MabinogiActivity.this, RootFS.find(MabinogiActivity.this), c);
+            }
+            catch (Exception e) {
+                MabinogiLog.append(MabinogiActivity.this, "provision failed: " + e);
+            }
+            runOnUiThread(() -> {
+                Container now = findContainer();
+                if (now == null) now = c;
+                writeLaunchScripts(now);
+                if (watchdog) startLauncherCleanupWatchdog();
+                startSession(now, command, true);
+            });
+        });
+    }
+
+    /**
+     * Launcher cleanup watchdog, matching the released arm64-v1 APK: once a rendered client.exe /
+     * Mabinogi window exists and BlackCipher64.aes is NOT running for 5 s, kill the Nexon launcher
+     * helper processes only (never client.exe). In the verified working combo BlackCipher64.aes is
+     * resident, so this stays idle during normal play.
+     */
+    private void startLauncherCleanupWatchdog() {
+        if (launcherCleanupThread != null) launcherCleanupThread.interrupt();
+        launcherCleanupThread = new Thread(() -> {
+            boolean loggedClient = false;
+            long readyAt = 0;
+            try {
+                while (!Thread.currentThread().isInterrupted()) {
+                    Thread.sleep(1000);
+                    ArrayList<Integer> clients = new ArrayList<>();
+                    ArrayList<Integer> launchers = new ArrayList<>();
+                    boolean blackCipherRunning = false;
+                    File[] procs = new File("/proc").listFiles();
+                    if (procs == null) continue;
+                    for (File procDir : procs) {
+                        if (!procDir.isDirectory()) continue;
+                        int pid;
+                        try { pid = Integer.parseInt(procDir.getName()); }
+                        catch (NumberFormatException e) { continue; }
+                        String name = ProcessHelper.getProcessName(pid);
+                        if (name == null || name.isEmpty()) continue;
+                        String lower = name.toLowerCase(Locale.US);
+                        if (lower.endsWith("\\client.exe")) clients.add(pid);
+                        else if (lower.endsWith("nexon_client.exe") || lower.endsWith("nexon_runtime.exe")) launchers.add(pid);
+                        else if (lower.contains("blackcipher64.aes")) blackCipherRunning = true;
+                    }
+                    if (clients.isEmpty()) { readyAt = 0; continue; }
+                    if (!loggedClient) {
+                        loggedClient = true;
+                        MabinogiLog.append(this, "cleanup: client.exe pid=" + clients + " launcher pids=" + launchers + " ngs=" + blackCipherRunning);
+                    }
+                    boolean rendered = false;
+                    XServerDisplayActivity activity = XServerDisplayActivity.current;
+                    if (activity != null) {
+                        XServer xServer = activity.getXServer();
+                        if (xServer != null) {
+                            for (Window w : xServer.windowManager.getWindows()) {
+                                String className = w.getClassName();
+                                String winName = w.getName();
+                                boolean gameWindow = (className != null && className.equalsIgnoreCase("client.exe")) ||
+                                    (winName != null && winName.toLowerCase(Locale.US).contains("mabinogi"));
+                                if (w.isRenderable() && gameWindow) { rendered = true; break; }
+                            }
+                        }
+                    }
+                    if (!blackCipherRunning && rendered) {
+                        if (readyAt == 0) {
+                            readyAt = System.currentTimeMillis();
+                            MabinogiLog.append(this, "cleanup: NGS clear and client window rendered; waiting before launcher stop");
+                        }
+                        if (System.currentTimeMillis() - readyAt >= 5000 && !launchers.isEmpty()) {
+                            for (int pid : launchers) {
+                                try { ProcessHelper.killProcess(pid); }
+                                catch (Exception e) { MabinogiLog.append(this, "cleanup kill failed pid=" + pid + ": " + e); }
+                            }
+                            MabinogiLog.append(this, "cleanup: killed Nexon launcher pids=" + launchers + " client=" + clients);
+                            return;
+                        }
+                    }
+                    else {
+                        readyAt = 0;
+                    }
+                }
+            }
+            catch (InterruptedException ignored) {}
+            catch (Exception e) {
+                MabinogiLog.append(this, "cleanup failed: " + e);
+            }
+        }, "mabi-cleanup");
+        launcherCleanupThread.setDaemon(true);
+        launcherCleanupThread.start();
+    }
+
     private void runWineboot(Container c) {
         try {
             RootFS rootFS = RootFS.find(this);
@@ -197,6 +303,8 @@ public class MabinogiActivity extends AppCompatActivity {
                 runWineboot(c);
                 try { marker.createNewFile(); } catch (Exception ignored) {}
             }
+            lastMessage = "Applying Mabinogi prefix fixes...";
+            MabinogiProvision.provision(this, RootFS.find(this), c);
             File dest = new File(driveC(c), SETUP_EXE);
             if (dest.isFile() && dest.length() > 100000) {
                 lastMessage = "Nexon launcher bootstrap already downloaded";
@@ -249,7 +357,8 @@ public class MabinogiActivity extends AppCompatActivity {
                 o.put("running", XServerDisplayActivity.isMabiRunning());
                 o.put("msg", lastMessage);
                 o.put("resolution", prefs.getString(PREF_RESOLUTION, "1280x720"));
-                o.put("dxvkOld", prefs.getBoolean(PREF_DXVK_OLD, false));
+                o.put("dxvkOld", prefs.getBoolean(PREF_DXVK_OLD, true));
+                o.put("provisioned", c != null && MabinogiProvision.isProvisioned(c));
                 o.put("log", MabinogiLog.tail(MabinogiActivity.this, 6000));
                 return o.toString();
             }
@@ -310,8 +419,7 @@ public class MabinogiActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 Container c = findContainer();
                 if (c == null) { lastMessage = "Press Prepare first"; return; }
-                writeLaunchScripts(c);
-                startSession(c, "C:\\mabi_install.bat", true);
+                provisionThenStart(c, "C:\\mabi_install.bat", false);
             });
         }
 
@@ -320,8 +428,7 @@ public class MabinogiActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 Container c = findContainer();
                 if (c == null) { lastMessage = "Press Prepare first"; return; }
-                writeLaunchScripts(c);
-                startSession(c, "C:\\mabi_play.bat", true);
+                provisionThenStart(c, "C:\\mabi_play.bat", true);
             });
         }
 

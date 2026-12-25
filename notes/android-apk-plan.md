@@ -367,14 +367,58 @@ The bootstrap leaves `bin/nexon_client/resources/app.asar`; Electron loads an un
 - Launcher lifecycle findings:
   - Killing `nexon_client.exe` too early (as soon as `client.exe` appears) causes `Failed to Init NXALauncher`.
   - `BlackCipher64.aes` stays running while in-game; waiting for that process to exit before cleanup is wrong.
-  - Automatic cleanup was removed from the published source. The intended next device is 10–12 GB RAM; a future
-    memory-safe cleanup must wait for NGS/BlackCipher initialization and a rendered `client.exe` window, and be
-    tested without taking the Wine session down.
+  - Automatic cleanup was removed from the v1 source tree; the published arm64-v1 APK still carried the
+    `startLauncherCleanupWatchdog` implementation (it only kills launcher pids when a rendered client/Mabinogi
+    window exists and `blackcipher64.aes` is absent for 5 s — idle when NGS is resident, as in the verified
+    working combo). arm64-v2 restores that watchdog verbatim in `MabinogiActivity`; freeing the launcher while
+    NGS is running remains an untested future idea (`notes/arm-ideas-12-25-2026.md` §1).
 - Source overlay now carries the full modified fork surface: `MabinogiActivity`, `MabinogiLog`,
-  `XServerDisplayActivity`, `ContainerManager`, `GraphicsDrivers`, `ProcessHelper`, `GLRenderer`,
-  `TouchpadView`, `RootFSInstaller`, `GuestProgramLauncherComponent`, `DesktopHelper`, `InputDeviceManager`,
-  `WindowManager`, `XClientRequestHandler`, `WindowRequests`, `AndroidManifest.xml`, `strings.xml`, and
+  `MabinogiProvision`, `MabinogiReg`, `MabinogiAsar`, `XServerDisplayActivity`, `ContainerManager`,
+  `GraphicsDrivers`, `ProcessHelper`, `GLRenderer`, `TouchpadView`, `RootFSInstaller`,
+  `GuestProgramLauncherComponent`, `DesktopHelper`, `InputDeviceManager`, `WindowManager`,
+  `XClientRequestHandler`, `WindowRequests`, `AndroidManifest.xml`, `strings.xml`, and
   `assets/mabinogi/index.html`.
+
+## 9. arm64-v2 APK automation (2026-12-25) — the working combo applied by the app
+
+The 2026-12-25 working combo (`docs/razer-edge-working-combo.md`) was applied by hand to the Edge prefix
+during that session. arm64-v2 automates it in `MabinogiActivity` / `XServerDisplayActivity` via three new
+classes:
+
+| class | role |
+|---|---|
+| `MabinogiProvision` | copies `assets/mabi/redist/{directx,vc2010}/{x64,x86}` DLLs into `system32`/`syswow64`; copies the 5 Wine TTF faces from the rootfs and installs the Microsoft corefonts (11 SFX/CAB packages downloaded from the corefonts SourceForge project — same packages winetricks fetches, EULA applies; nothing Microsoft-font is bundled) and unpacks them with the bundled aarch64 `cabextract` run through `usr/lib/ld-linux-aarch64.so.1`; selects DXVK (assets 1.10.3 when `mabi_dxvk_old`, default true; else rootfs 3.2.1); kills any lingering `wineserver`; runs the registry patch; patches `resources/app.asar`; writes prefix marker `.mabi-provisioned` |
+| `MabinogiReg` | pure-Java text edits of `user.reg` / `system.reg`: `HKCU\Software\Wine\DllOverrides` native,builtin for the 30 redistributable/runtime names; `HKCU\Software\Nexon Launcher\Prerequisites\directx` and `HKCU\Software\Nexon\NGS\NGService\0`; `HKLM\Software\Classes\Installer\Products\{1926E8D1…,1D5E3C0F…}` + `Wow6432Node` mirrors with `ProductName`; `HKLM\System\ControlSet001\Control\Session Manager\Environment` `FEX_SMCCHECKS=none` + `HODLL=libwow64fex.dll`; font-registry cleanup (drops entries whose basename is not in `C:\windows\Fonts`, normalises kept entries to basenames) and merge of `assets/mabi/fonts/registry.reg` entries for installed fonts |
+| `MabinogiAsar` | parses/repacks `resources/app.asar` (checksum-preserving; SHA-256 integrity recomputed for the 3 patched files; unpacked `.node` files and `link` entries preserved; keeps `app.asar.mabi-orig` once): patches `main/windows-handler.js` (tooltip `win.show = () => {}`, `did-finish-load` and focus `win.show()` guarded by `name !== 'tooltip'`), `main/modules/nxl-api/handler/main-handler.js` (tooltipShow no-op, guarded tooltipSend), replaces `main/modules/__utils/windows-api.js` with the shim |
+
+Trigger order:
+- `Prepare / Install`: creates container → `wineboot -u` (once, marker `.mabi-wineboot-done`) →
+  `MabinogiProvision.provision()` → downloads `NexonLauncherSetup.exe`.
+- `Install Nexon Launcher` / `Run Game`: `provisionThenStart()` runs `MabinogiProvision.provision()` on the
+  worker thread, then starts `XServerDisplayActivity` on the UI thread (`Run Game` also starts the launcher
+  cleanup watchdog from arm64-v1).
+- `XServerDisplayActivity.setupWineSystemFiles()`: after `extractDXWrapperFiles()` and the first-launch
+  `extractWinComponentFiles()` (which restores Wine builtins for `direct3d`/`vcrun2010` and strips their
+  `DllOverrides` pins), calls `MabinogiProvision.provision()` again before the environment starts. This is
+  what makes a fresh container keep the Microsoft DLLs and pins on its first launch.
+
+`mabi_dxvk_old` now defaults to **true** (Turnip/Adreno 660 lacks `storageBuffer8BitAccess`; the Edge verified
+DXVK 1.10.3 for both bitnesses). The UI shows `Prefix fixes` yes/no and `DXVK 1.10.3 x64 + x32 (Vulkan 1.1)`
+or `3.2.1 x64/x32 (Vulkan 1.3)`.
+
+Assets bundled (62 MB, `android/winlator-app-overlay/app/src/main/assets/mabi/`): DirectX June 2010 9+9
+DLLs; VC++ 2010 SP1 8+8 DLLs; DXVK 1.10.3 6+6 DLLs; `launcher/windows-api.js`; `fonts/registry.reg`
+(35 entries lifted from the working prefix's cleaned Wine registry — registry names only, no font files);
+`bin/cabextract` + `bin/libmspack.so.0` from Ubuntu 24.04 noble arm64 packages (cabextract GPLv2,
+libmspack LGPL; source at Ubuntu ports). The custom runner rootfs (`assets/rootfs.tzst`, 142,734,991 B) is
+not committed; v2 used the one from the `arm64-v1` release APK.
+
+Host validation done (no device connected during the build): `MabinogiReg` against the real Edge
+`user.reg`/`system.reg` (all keys/pins/fonts present, second run idempotent); `MabinogiAsar` against the
+original 24,303,984 B `app.asar` (6931 entries: only the 3 target files differ, integrity hashes valid,
+offsets contiguous, second run byte-idempotent). APK built with SDK 35 / build-tools 35.0.0 / NDK 24.0.8215888
+/ CMake 3.22.1 / JDK 21 (`org.gradle.jvmargs=-Xmx4g`), 264,314,200 B. On-device validation of the
+automation is the immediate next step.
 
 
 

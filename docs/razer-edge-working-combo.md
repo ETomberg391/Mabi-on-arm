@@ -23,6 +23,13 @@ All paths below are on the device:
 Stop the session (`am force-stop com.winlator` + kill `wineserver`) before touching `user.reg` /
 `system.reg`; wineserver rewrites both on exit.
 
+> **APK automation (arm64-v2, 2026-12-25):** everything in §1–§2 (DLLs, `DllOverrides` pins,
+> prerequisite/Installer keys, registry environment, DXVK 1.10.3 x64+x32, core fonts + font registry
+> cleanup, and the launcher `app.asar` tooltip/shim patches) is applied automatically by
+> `MabinogiProvision` / `MabinogiReg` / `MabinogiAsar` on Prepare / Install / Run Game. The manual
+> steps below remain the reference for what the app does and for inspecting/fixing an existing prefix
+> (see `notes/android-apk-plan.md` §9).
+
 ---
 
 ## 1. The six pieces that make it work (and the failure each one fixes)
