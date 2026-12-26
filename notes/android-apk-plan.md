@@ -420,6 +420,61 @@ offsets contiguous, second run byte-idempotent). APK built with SDK 35 / build-t
 / CMake 3.22.1 / JDK 21 (`org.gradle.jvmargs=-Xmx4g`), 264,314,200 B. On-device validation of the
 automation is the immediate next step.
 
+## 10. 2026-12-25 — Pixel 6 (Tensor G1, GrapheneOS): arm64-v2 reaches Play, client dies in the private-ntdll map
+
+arm64-v2 was installed on a Pixel 6 (Tensor gs101 / Mali-G78 MP20, GrapheneOS, **Android 17 / sdk 37**,
+kernel `6.1.182-android14-11-gd888ecda03b1`, 4 KiB pages, 7.6 GiB RAM, **no root** — unprivileged adbd).
+This is the first non-Adreno device to run the automated combo.
+
+What works:
+- `Prepare / Install` + `Run Game`: the Nexon launcher renders and logs in; **both prerequisite modals
+  (DirectX, VC++ 2010) are gone** — the 5/5 prereq keys and DLL pins are in place; Play reaches the
+  client launch.
+- The `An Error has occured while loading imports. Wrong DLL present.` dialog is gone too: all DirectX +
+  VC++ 2010/140 DLLs load **native** (module trace: `VCRUNTIME140`/`MSVCP140`/`CONCRT140` native).
+- The user-reported earlier freeze ("in, login, press play, bypass the installer block, frozen from
+  there") is what the trace below explains.
+
+What fails: `client.exe` starts after Play and dies ~20 s later (five occurrences in a row), with
+`WINEDEBUG=err-all,seh,module,loaddll,file,reg,service` the chain is the same one the Edge fixed
+(`docs/razer-edge-working-combo.md`):
+
+```
+00ac  code=6ba   RPC_S_SERVER_UNAVAILABLE      kernelbase.dll+0002a968
+00a4  code=c000008e EXCEPTION_FLT_DIVIDE_BY_ZERO kernelbase.dll+0008eb40
+00a4  code=c0000005 EXCEPTION_ACCESS_VIOLATION addr=0x11EEE20 (ntdll.dll+000fee20)   <- private ntdll copy at 0x10f0000
+00a4  code=c0000026 EXCEPTION_INVALID_DISPOSITION addr=0x6FE13A2A79D8 (ntdll.dll+000979d8)   x2061
+        call_vectored_handlers handler at ... returned 0
+        err:virtual:virtual_setup_exception stack overflow 1104 bytes ...
+```
+
+`d3d9.dll` never loads before the crash → **not** a DXVK/graphics issue.
+
+Ruled out by experiment:
+- **prefix**: transplanted the Edge's entire `.wine` (1.67 GB tar, 14319 entries, minus the 16 GB game)
+  onto the Pixel and moved the game back in → *identical* crash. (Pitfall: the tar must include the
+  hidden `.update-timestamp`, or `XServerDisplayActivity` crashes in `WineUtils.isWineprefixWasUpdated`.)
+  Registry, DLL pins and prereq keys were diffed/checked equal; Pixel had a few extra harmless pins
+  (`atl100`, `mfc100*`, `vcomp100`). The Edge prefix additionally has wine-mono installed; the Pixel
+  transplant carried it — no change.
+- **runner/game files**: `libarm64ecfex.dll` (`87a7ba1a…`), `libwow64fex.dll` (`5dfa8492…`),
+  `ntdll.dll` (`36791a0c…`), `Client.exe` (`d05bc49d…`) md5-identical to the Edge; 1014 rootfs files same.
+- **FEX env knobs**: `FEX_SMCCHECKS=none` (container env + registry env), `HODLL=libwow64fex.dll`,
+  `FEX_TSOENABLED=0`, `FEX_MULTIBLOCK=0` → no change.
+
+One visible environment difference remains — the **ntdll mapping layout**:
+- Edge: main ntdll at `0x150000`, private copy at `0x5f00000` (both low).
+- Pixel: main ntdll at `0x6f55bc4c0000`, private copy at `0x10f0000`; the trace logs
+  `relocating ntdll.dll dynamic base 180000000 -> 6f55bc4c0000 mapped at 0x10f0000` (relocation target
+  is the existing ntdll's base, mapping done elsewhere).
+
+Open hypothesis: the anti-cheat's vectored handler (which returns 0 on the execute AV at
+`ntdll+0xfee20`) may rely on that layout; forcing a low ntdll base on the Pixel was not attempted.
+
+**Decision (2026-12-25): Android bring-up is parked until a Snapdragon/Adreno phone with ≥12 GB RAM is
+available** (the Edge working combo is verified in-game; the Tensor/Mali Pixel 6 is blocked at this
+private-ntdll step). The Mac project (`Mabi-on-Mac`) is active again.
+
 
 
 

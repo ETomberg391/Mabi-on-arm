@@ -9,7 +9,7 @@ ARM64 port of the Mabinogi Linux setup, plus an Android APK. Two frontends are b
 
 **No Nexon material is bundled.** The APK contains no launcher, installer, client or account state. On your device it downloads `NexonLauncherSetup.exe` from Nexon's CDN (`download.nxfs.nexon.com`), runs the installer, and the Nexon launcher downloads the ~16 GB game client after you log in.
 
-Everything here is highly experimental and under active bring-up. The ARM64 runner and APK were built and validated under `qemu-aarch64` on an x86_64 host; on-device Pixel 6 testing is in progress (the launcher login page now renders and the game client download is running; client launch is not yet verified).
+Everything here is highly experimental and under active bring-up. The ARM64 runner and APK were built and validated under `qemu-aarch64` on an x86_64 host. On-device: **Razer Edge 5G (Snapdragon G3x Gen 1 / Adreno 660) reached in-game** with the verified working combo; **Pixel 6 (Tensor G1 / Mali-G78) reaches launcher login + Play but the client dies in the anti-cheat's private-ntdll map** (see [§10 of the APK plan](notes/android-apk-plan.md) and the Pixel note below). Android work is parked until a Snapdragon/Adreno phone with ≥12 GB RAM is available.
 
 ## Release `arm64-v1`
 
@@ -107,7 +107,12 @@ Requirements: Android 8.0+ (API 26, `arm64-v8a`), a Vulkan-capable GPU, internet
 
 Pixel 6 has Tensor G1 + Mali-G78 MP20. Open Mesa PanVK for Android (`mali_kbase`) has been validated on Pixel 6a (same SoC/GPU) for D3D9–D3D12 via Wine/Proton + FEX; MaliBridge/DroidDeck also lists Mali-G78 among supported GPUs.
 
-On-device status (Pixel 6, 2026-12-22):
+On-device status (Pixel 6, 2026-12-25, arm64-v2 — full evidence in [`notes/android-apk-plan.md`](notes/android-apk-plan.md) §10):
+- `Prepare / Install` + `Run Game`: launcher renders, login works, DirectX and VC++ 2010 dialogs are gone, Play reaches the client launch — **but `Client.exe` dies ~20 s later** in the same chain the Edge fixed: `RPC_S_SERVER_UNAVAILABLE` → `FLT_DIVIDE_BY_ZERO` → access violation at `ntdll+0xfee20` in the anti-cheat's private ntdll copy (`0x10f0000`) → `c0000026` loop (2061 dispatches). `d3d9.dll` never loads, so it is not graphics.
+- Ruled out: the Edge's whole `.wine` prefix transplanted 1:1 (identical crash), identical runner binaries and `Client.exe`, and FEX env knobs (`FEX_SMCCHECKS=none`, `HODLL`, `FEX_TSOENABLED=0`, `FEX_MULTIBLOCK=0`). The one visible difference is the ntdll mapping layout (Edge main ntdll `0x150000` / copy `0x5f00000`; Pixel `0x6f55bc4c0000` / copy `0x10f0000`).
+- **Parked**: Android bring-up waits for a Snapdragon/Adreno phone with ≥12 GB RAM (the verified Edge combo is the known-good path).
+
+On-device status (Pixel 6, 2026-12-22, arm64-v1):
 - Runtime extraction, container setup, Nexon launcher bootstrap/runtime download, **launcher login page rendering and login all work on-device**. The Nexon launcher is downloading the ~16 GB game client; `client.exe` launch and in-game rendering are **not yet verified**.
 - Working launcher requires these on-device workarounds (details in [`notes/android-apk-plan.md`](notes/android-apk-plan.md) §7 and [`android/nexon-launcher-patches/`](android/nexon-launcher-patches/)):
   - `--js-flags=--jitless` — without it V8 JIT hangs the renderer under Box64 and `did-finish-load main` never fires; with it load takes ~27–34 s and the UI is sluggish (~0.5 core).
